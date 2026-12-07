@@ -22,6 +22,8 @@ pub enum ExperimentError {
     InvalidMetricName,
     InvalidUnit,
     NonFiniteValue,
+    MetricUnitMismatch { metric: String, control_unit: String, treatment_unit: String },
+    MissingPairedMetric { trial_id: String, metric: String },
     InvalidConfidenceLevel,
     InsufficientSamples { required: usize, actual: usize },
     PairMismatch { control_trial: String, treatment_trial: String, field: &'static str },
@@ -242,6 +244,93 @@ impl Experiment {
         Ok(())
     }
 
+    /// Computes per-replicate control-minus-treatment differences for a paired comparison.
+    /// Positive values therefore indicate a lower treatment metric when the metric is a cost.
+    pub fn paired_summary(
+        &self,
+        comparison_id: &str,
+        metric_name: &str,
+    ) -> Result<PairedSummary, ExperimentError> {
+        self.validate()?;
+        let comparison = self.comparisons.iter().find(|c| c.id == comparison_id)
+            .ok_or_else(|| ExperimentError::DuplicateId {
+                kind: "unknown comparison", id: comparison_id.to_owned()
+            })?;
+        if comparison.kind != ComparisonKind::Paired || !comparison.metric_names.iter().any(|m| m == metric_name) {
+            return Err(ExperimentError::MissingTreatmentArm);
+        }
+        let control_id = comparison.arm_ids.iter().find(|id| {
+            self.arms.iter().any(|arm| &arm.id == *id && arm.role == ArmRole::Control)
+        }).ok_or(ExperimentError::MissingControlArm)?;
+        let mut differences = Vec::new();
+        let mut percent_changes = Vec::new();
+        let mut control_unit: Option<String> = None;
+        let mut treatment_unit: Option<String> = None;
+
+        for control_trial in self.trials.iter().filter(|trial| {
+            &trial.arm_id == control_id
+                && trial.kind == TrialKind::Measurement
+                && !self.analysis_plan.excluded_trial_ids.contains(&trial.id)
+        }) {
+            let treatment_trial = self.trials.iter().find(|trial| {
+                comparison.arm_ids.contains(&trial.arm_id)
+                    && &trial.arm_id != control_id
+                    && trial.workload_id == control_trial.workload_id
+                    && trial.replicate == control_trial.replicate
+                    && trial.kind == TrialKind::Measurement
+                    && !self.analysis_plan.excluded_trial_ids.contains(&trial.id)
+            }).ok_or(ExperimentError::NoMatchedPairs)?;
+
+            let control_observation = self.observations.iter().find(|observation| observation.trial_id == control_trial.id);
+            let treatment_observation = self.observations.iter().find(|observation| observation.trial_id == treatment_trial.id);
+            let (Some(control_observation), Some(treatment_observation)) = (control_observation, treatment_observation) else {
+                continue;
+            };
+            if control_observation.correctness != CorrectnessStatus::Passed
+                || treatment_observation.correctness != CorrectnessStatus::Passed {
+                continue;
+            }
+            let control_metric = control_observation.metrics.iter().find(|metric| metric.name == metric_name)
+                .ok_or_else(|| ExperimentError::MissingPairedMetric { trial_id: control_trial.id.clone(), metric: metric_name.into() })?;
+            let treatment_metric = treatment_observation.metrics.iter().find(|metric| metric.name == metric_name)
+                .ok_or_else(|| ExperimentError::MissingPairedMetric { trial_id: treatment_trial.id.clone(), metric: metric_name.into() })?;
+            if control_metric.unit != treatment_metric.unit {
+                return Err(ExperimentError::MetricUnitMismatch {
+                    metric: metric_name.into(),
+                    control_unit: control_metric.unit.clone(),
+                    treatment_unit: treatment_metric.unit.clone(),
+                });
+            }
+            if control_unit.as_ref().is_some_and(|unit| unit != &control_metric.unit) {
+                return Err(ExperimentError::MetricUnitMismatch {
+                    metric: metric_name.into(),
+                    control_unit: control_unit.unwrap(),
+                    treatment_unit: control_metric.unit.clone(),
+                });
+            }
+            control_unit = Some(control_metric.unit.clone());
+            treatment_unit = Some(treatment_metric.unit.clone());
+            let difference = control_metric.value - treatment_metric.value;
+            differences.push(difference);
+            if control_metric.value != 0.0 {
+                percent_changes.push((difference / control_metric.value) * 100.0);
+            }
+        }
+        let difference_summary = MetricSummary::from_values(differences)?;
+        let percent_change_summary = if percent_changes.is_empty() {
+            None
+        } else {
+            Some(MetricSummary::from_values(percent_changes)?)
+        };
+        Ok(PairedSummary {
+            metric_name: metric_name.into(),
+            unit: control_unit.unwrap_or_default(),
+            matched_pairs: difference_summary.count,
+            control_minus_treatment: difference_summary,
+            percent_change: percent_change_summary,
+        })
+    }
+
     pub fn summarize(&self, metric_name: &str, arm_id: &str) -> Result<MetricSummary, ExperimentError> {
         self.validate()?;
         let mut values = Vec::new();
@@ -284,6 +373,17 @@ fn validate_pairs(experiment: &Experiment, comparison: &Comparison) -> Result<()
         }
     }
     Ok(())
+}
+
+/// Summary of paired control-minus-treatment effects.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PairedSummary {
+    pub metric_name: String,
+    pub unit: String,
+    pub matched_pairs: usize,
+    pub control_minus_treatment: MetricSummary,
+    /// Percentage reduction relative to control; omitted for zero-valued controls.
+    pub percent_change: Option<MetricSummary>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
