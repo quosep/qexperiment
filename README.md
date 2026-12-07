@@ -29,6 +29,38 @@ let paired = experiment.paired_summary("before-after", "optimized", "wall_time")
 
 Use `experiment.to_json()?` to export a validated versioned document and `Experiment::from_json(&json)?` to import and validate it. Unknown document schema versions and unsupported protocol versions are rejected. See the crate documentation for the complete public model.
 
+## QDB integration
+
+QExperiment does not depend on QDB or a database runtime. It exposes a small
+payload adapter for QDB's append-only JSON result records:
+
+```rust
+use quosep_qexperiment::{Experiment, QDB_RESULT_NAME};
+
+// Create or retrieve the QDB experiment and a run used to archive this
+// QExperiment document, then persist the versioned payload.
+let payload = experiment.to_qdb_payload()?;
+db.store_result(&run.id, QDB_RESULT_NAME, &payload).await?;
+
+// Later, load the named result and restore the validated experiment.
+let records = db.results_named(&run.id, QDB_RESULT_NAME).await?;
+let restored = Experiment::from_qdb_payload(&records[0].payload)?;
+```
+
+The QDB experiment/run are the storage container; the QExperiment document
+remains the authoritative experimental protocol, including its arms, workloads,
+environments, trials, observations, comparisons, and analysis plan. The QDB
+result record's ID and timestamps are QDB metadata and are not injected into or
+used to mutate the QExperiment document. Multiple snapshots can be appended
+under the same run; consumers should select the intended result record rather
+than assuming a name is unique.
+
+The stable result name is `quosep.qexperiment.document`. Its payload is the
+same versioned envelope used by JSON export/import (`format`,
+`schema_version`, and `experiment`). Import revalidates the envelope and
+the complete experiment. QExperiment deliberately does not open connections,
+create QDB experiments/runs, or manage QDB transactions.
+
 ## Validation
 
 ```sh
