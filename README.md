@@ -23,7 +23,8 @@ Construct an `Experiment` with its arms, workload and environment snapshots, tri
 
 ```rust
 experiment.validate()?;
-let summary = experiment.summarize("wall_time", "optimized")?;\nlet paired = experiment.paired_summary("before-after", "optimized", "wall_time")?;
+let summary = experiment.summarize("wall_time", "optimized")?;
+let paired = experiment.paired_summary("before-after", "optimized", "wall_time")?;
 ```
 
 Use `experiment.to_json()?` to export a validated versioned document and `Experiment::from_json(&json)?` to import and validate it. Unknown document schema versions and unsupported protocol versions are rejected. See the crate documentation for the complete public model.
