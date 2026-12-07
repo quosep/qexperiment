@@ -25,6 +25,7 @@ pub enum ExperimentError {
     MetricUnitMismatch { metric: String, control_unit: String, treatment_unit: String },
     MissingPairedMetric { trial_id: String, metric: String },
     InvalidConfidenceLevel,
+    UndefinedEffectSize,
     InsufficientSamples { required: usize, actual: usize },
     PairMismatch { control_trial: String, treatment_trial: String, field: &'static str },
     NoMatchedPairs,
@@ -324,12 +325,38 @@ impl Experiment {
         } else {
             Some(MetricSummary::from_values(percent_changes)?)
         };
+        let standard_deviation = difference_summary.sample_standard_deviation;
+        let (mean_difference_ci_95, cohens_dz) = match standard_deviation {
+            Some(sd) if sd > 0.0 => {
+                let critical = student_t_critical_95(difference_summary.count - 1);
+                let margin = critical * sd / (difference_summary.count as f64).sqrt();
+                (
+                    Some(ConfidenceInterval {
+                        confidence_level_basis_points: 9500,
+                        lower: difference_summary.mean - margin,
+                        upper: difference_summary.mean + margin,
+                    }),
+                    Some(difference_summary.mean / sd),
+                )
+            }
+            Some(_) => (
+                Some(ConfidenceInterval {
+                    confidence_level_basis_points: 9500,
+                    lower: difference_summary.mean,
+                    upper: difference_summary.mean,
+                }),
+                None,
+            ),
+            None => (None, None),
+        };
         Ok(PairedSummary {
             metric_name: metric_name.into(),
             unit: control_unit.unwrap_or_default(),
             matched_pairs: difference_summary.count,
             control_minus_treatment: difference_summary,
             percent_change: percent_change_summary,
+            mean_difference_ci_95,
+            cohens_dz,
         })
     }
 
@@ -377,6 +404,29 @@ fn validate_pairs(experiment: &Experiment, comparison: &Comparison) -> Result<()
     Ok(())
 }
 
+/// Confidence interval for a scalar estimate.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConfidenceInterval {
+    pub confidence_level_basis_points: u16,
+    pub lower: f64,
+    pub upper: f64,
+}
+
+fn student_t_critical_95(degrees_of_freedom: usize) -> f64 {
+    const VALUES: [f64; 30] = [
+        12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228,
+        2.201, 2.179, 2.160, 2.145, 2.131, 2.120, 2.110, 2.101, 2.093, 2.086,
+        2.080, 2.074, 2.069, 2.064, 2.060, 2.056, 2.052, 2.048, 2.045, 2.042,
+    ];
+    if degrees_of_freedom == 0 {
+        f64::NAN
+    } else if degrees_of_freedom <= VALUES.len() {
+        VALUES[degrees_of_freedom - 1]
+    } else {
+        1.96
+    }
+}
+
 /// Summary of paired control-minus-treatment effects.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PairedSummary {
@@ -386,6 +436,10 @@ pub struct PairedSummary {
     pub control_minus_treatment: MetricSummary,
     /// Percentage reduction relative to control; omitted for zero-valued controls.
     pub percent_change: Option<MetricSummary>,
+    /// Approximate 95% Student-t confidence interval for the mean paired difference.
+    pub mean_difference_ci_95: Option<ConfidenceInterval>,
+    /// Paired Cohen's d (mean difference divided by sample standard deviation).
+    pub cohens_dz: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -470,6 +524,23 @@ mod tests {
         assert_eq!(summary.count, 3);
         assert_eq!(summary.median, 2.0);
         assert_eq!(summary.max, 100.0);
+    }
+
+    #[test]
+    fn paired_summary_includes_confidence_interval_and_effect_size() {
+        let mut experiment = fixture();
+        experiment.trials.extend([
+            Trial { id: "c2".into(), arm_id: "control".into(), workload_id: "w1".into(), environment_id: "env1".into(), seed: Some(9), run_order: 3, replicate: 2, kind: TrialKind::Measurement },
+            Trial { id: "t2".into(), arm_id: "candidate".into(), workload_id: "w1".into(), environment_id: "env1".into(), seed: Some(9), run_order: 4, replicate: 2, kind: TrialKind::Measurement },
+        ]);
+        experiment.observations.extend([
+            Observation { id: "o3".into(), trial_id: "c2".into(), metrics: vec![MetricValue { name: "latency".into(), value: 12.0, unit: "ms".into() }], correctness: CorrectnessStatus::Passed, execution_status: "completed".into(), artifact_refs: vec![] },
+            Observation { id: "o4".into(), trial_id: "t2".into(), metrics: vec![MetricValue { name: "latency".into(), value: 9.0, unit: "ms".into() }], correctness: CorrectnessStatus::Passed, execution_status: "completed".into(), artifact_refs: vec![] },
+        ]);
+        let result = experiment.paired_summary("cmp1", "candidate", "latency").unwrap();
+        assert_eq!(result.matched_pairs, 2);
+        assert!(result.mean_difference_ci_95.is_some());
+        assert!(result.cohens_dz.is_some());
     }
 
     #[test]
