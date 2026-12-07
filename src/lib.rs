@@ -249,6 +249,7 @@ impl Experiment {
     pub fn paired_summary(
         &self,
         comparison_id: &str,
+        treatment_arm_id: &str,
         metric_name: &str,
     ) -> Result<PairedSummary, ExperimentError> {
         self.validate()?;
@@ -265,7 +266,10 @@ impl Experiment {
         let mut differences = Vec::new();
         let mut percent_changes = Vec::new();
         let mut control_unit: Option<String> = None;
-        let mut treatment_unit: Option<String> = None;
+
+        if !comparison.arm_ids.iter().any(|id| id == treatment_arm_id) || treatment_arm_id == control_id {
+            return Err(ExperimentError::UnknownArm(treatment_arm_id.into()));
+        }
 
         for control_trial in self.trials.iter().filter(|trial| {
             &trial.arm_id == control_id
@@ -273,8 +277,7 @@ impl Experiment {
                 && !self.analysis_plan.excluded_trial_ids.contains(&trial.id)
         }) {
             let treatment_trial = self.trials.iter().find(|trial| {
-                comparison.arm_ids.contains(&trial.arm_id)
-                    && &trial.arm_id != control_id
+                trial.arm_id == treatment_arm_id
                     && trial.workload_id == control_trial.workload_id
                     && trial.replicate == control_trial.replicate
                     && trial.kind == TrialKind::Measurement
@@ -309,7 +312,6 @@ impl Experiment {
                 });
             }
             control_unit = Some(control_metric.unit.clone());
-            treatment_unit = Some(treatment_metric.unit.clone());
             let difference = control_metric.value - treatment_metric.value;
             differences.push(difference);
             if control_metric.value != 0.0 {
