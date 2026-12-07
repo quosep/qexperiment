@@ -1,0 +1,39 @@
+# QExperiment
+
+QExperiment is Quosep's shared protocol for reproducible experiments. It models experimental conditions and recorded evidence, validates comparison semantics, and computes descriptive summaries over raw observations.
+
+## Status
+
+**Implemented:** the initial Rust library models experiments, arms, workloads, environments, trials, observations, comparisons, analysis plans, and artifact references. It validates identifiers and references, paired control/treatment matching by workload and replicate, seed/environment consistency, finite metric values, and confidence-level configuration. It computes count, mean, median, sample variance, sample standard deviation, minimum, and maximum.
+
+**Not implemented yet:** workload execution, scheduling, randomized run-order generation, automatic persistence, QDB integration, QReport integration, component adapters, JSON serialization, confidence intervals, effect sizes, hypothesis tests, and distributed execution. The library analyzes recorded observations; it does not execute QOpt, QShrink, QSim, or QPlanner.
+
+Correctness outcomes are explicit. Performance summaries include only observations marked `Passed`; unsupported, failed, inconclusive, and unevaluated observations remain in the raw model and are not silently treated as successful measurements. Warm-ups and explicitly excluded trial IDs follow the analysis plan. No automatic outlier removal is performed.
+
+## Quick start
+
+Add the crate from Git:
+
+```toml
+[dependencies]
+quosep-qexperiment = { git = "https://github.com/quosep/qexperiment" }
+```
+
+Construct an `Experiment` with its arms, workload and environment snapshots, trials, observations, and comparisons, then call:
+
+```rust
+experiment.validate()?;
+let summary = experiment.summarize("wall_time", "optimized")?;
+```
+
+See the crate documentation for the complete public model.
+
+## Validation
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --all-targets --all-features -- -D warnings
+cargo test --all-targets
+```
+
+See the protocol design: https://github.com/quosep/docs/blob/main/specifications/qexperiment.md
