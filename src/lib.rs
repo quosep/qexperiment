@@ -15,6 +15,8 @@ pub enum ExperimentError {
     MissingTreatmentArm,
     UnknownArm(String),
     UnknownWorkload(String),
+    UnknownEnvironment(String),
+    UnknownTrialForObservation(String),
     DuplicateTrialId(String),
     DuplicateObservationId(String),
     InvalidMetricName,
@@ -168,35 +170,35 @@ pub struct Experiment {
 impl Experiment {
     pub fn validate(&self) -> Result<(), ExperimentError> {
         require_id("experiment", &self.id)?;
-        let mut arms = BTreeSet::new();
+        let mut arms = BTreeSet::<String>::new();
         for arm in &self.arms {
             require_id("arm", &arm.id)?;
-            if !arms.insert(&arm.id) {
+            if !arms.insert(arm.id.clone()) {
                 return Err(ExperimentError::DuplicateId { kind: "arm", id: arm.id.clone() });
             }
         }
-        let mut workloads = BTreeSet::new();
+        let mut workloads = BTreeSet::<String>::new();
         for workload in &self.workloads {
             require_id("workload", &workload.id)?;
-            if !workloads.insert(&workload.id) {
+            if !workloads.insert(workload.id.clone()) {
                 return Err(ExperimentError::DuplicateId { kind: "workload", id: workload.id.clone() });
             }
         }
-        let mut environments = BTreeSet::new();
+        let mut environments = BTreeSet::<String>::new();
         for environment in &self.environments {
             require_id("environment", &environment.id)?;
-            if !environments.insert(&environment.id) {
+            if !environments.insert(environment.id.clone()) {
                 return Err(ExperimentError::DuplicateId { kind: "environment", id: environment.id.clone() });
             }
         }
-        let mut trial_ids = BTreeSet::new();
+        let mut trial_ids = BTreeSet::<String>::new();
         for trial in &self.trials {
             require_id("trial", &trial.id)?;
-            if !trial_ids.insert(&trial.id) { return Err(ExperimentError::DuplicateTrialId(trial.id.clone())); }
+            if !trial_ids.insert(trial.id.clone()) { return Err(ExperimentError::DuplicateTrialId(trial.id.clone())); }
             if !arms.contains(&trial.arm_id) { return Err(ExperimentError::UnknownArm(trial.arm_id.clone())); }
             if !workloads.contains(&trial.workload_id) { return Err(ExperimentError::UnknownWorkload(trial.workload_id.clone())); }
             if !environments.contains(&trial.environment_id) {
-                return Err(ExperimentError::EmptyId("unknown environment"));
+                return Err(ExperimentError::UnknownEnvironment(trial.environment_id.clone()));
             }
         }
         let mut observation_ids = BTreeSet::new();
@@ -206,7 +208,7 @@ impl Experiment {
                 return Err(ExperimentError::DuplicateObservationId(observation.id.clone()));
             }
             if !trial_ids.contains(&observation.trial_id) {
-                return Err(ExperimentError::DuplicateId { kind: "unknown trial for observation", id: observation.trial_id.clone() });
+                return Err(ExperimentError::UnknownTrialForObservation(observation.trial_id.clone()));
             }
             for metric in &observation.metrics {
                 if metric.name.trim().is_empty() { return Err(ExperimentError::InvalidMetricName); }
