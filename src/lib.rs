@@ -6,8 +6,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
-pub const PROTOCOL_VERSION: u32 = 1;
-/// Stable QDB result name for a versioned QExperiment document.
+pub const QEXPERIMENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Stable QDB result name for a QExperiment SemVer-governed document.
 pub const QDB_RESULT_NAME: &str = "quosep.qexperiment.document";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,8 +33,7 @@ pub enum ExperimentError {
     NoMatchedPairs,
     Serialization(String),
     InvalidDocumentFormat,
-    UnsupportedSchemaVersion(u32),
-    UnsupportedProtocolVersion(u32),
+    UnsupportedComponentVersion(String),
 }
 
 impl std::fmt::Display for ExperimentError {
@@ -152,7 +151,7 @@ pub struct AnalysisPlan {
 impl Default for AnalysisPlan {
     fn default() -> Self {
         Self {
-            method: "descriptive-v1".into(),
+            method: "descriptive".into(),
             confidence_level_basis_points: 9500,
             include_warmups: false,
             excluded_trial_ids: BTreeSet::new(),
@@ -163,7 +162,6 @@ impl Default for AnalysisPlan {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Experiment {
     pub id: String,
-    pub protocol_version: u32,
     pub question: String,
     pub hypothesis: Option<String>,
     pub arms: Vec<Arm>,
@@ -177,31 +175,29 @@ pub struct Experiment {
 }
 
 const DOCUMENT_FORMAT: &str = "quosep.qexperiment";
-const DOCUMENT_SCHEMA_VERSION: u32 = 1;
-
-/// Versioned JSON envelope for an experiment record.
+/// JSON envelope for an experiment record, governed by QExperiment SemVer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExperimentDocument {
     pub format: String,
-    pub schema_version: u32,
+    pub qexperiment_version: String,
     pub experiment: Experiment,
 }
 
 impl Experiment {
-    /// Serializes a validated experiment using the current versioned JSON format.
+    /// Serializes a validated experiment using the current QExperiment SemVer-governed JSON format.
     pub fn to_json(&self) -> Result<String, ExperimentError> {
         self.validate()?;
         let document = ExperimentDocument {
             format: DOCUMENT_FORMAT.into(),
-            schema_version: DOCUMENT_SCHEMA_VERSION,
+            qexperiment_version: QEXPERIMENT_VERSION.into(),
             experiment: self.clone(),
         };
         serde_json::to_string_pretty(&document)
             .map_err(|error| ExperimentError::Serialization(error.to_string()))
     }
 
-    /// Parses a versioned JSON document and validates the contained experiment.
+    /// Parses a QExperiment SemVer-governed JSON document and validates the contained experiment.
     pub fn from_json(input: &str) -> Result<Self, ExperimentError> {
         let document: ExperimentDocument = serde_json::from_str(input)
             .map_err(|error| ExperimentError::Serialization(error.to_string()))?;
@@ -216,7 +212,7 @@ impl Experiment {
         self.validate()?;
         let document = ExperimentDocument {
             format: DOCUMENT_FORMAT.into(),
-            schema_version: DOCUMENT_SCHEMA_VERSION,
+            qexperiment_version: QEXPERIMENT_VERSION.into(),
             experiment: self.clone(),
         };
         serde_json::to_value(document)
@@ -236,13 +232,8 @@ impl Experiment {
         if document.format != DOCUMENT_FORMAT {
             return Err(ExperimentError::InvalidDocumentFormat);
         }
-        if document.schema_version != DOCUMENT_SCHEMA_VERSION {
-            return Err(ExperimentError::UnsupportedSchemaVersion(document.schema_version));
-        }
-        if document.experiment.protocol_version != PROTOCOL_VERSION {
-            return Err(ExperimentError::UnsupportedProtocolVersion(
-                document.experiment.protocol_version,
-            ));
+        if document.qexperiment_version != QEXPERIMENT_VERSION {
+            return Err(ExperimentError::UnsupportedComponentVersion(document.qexperiment_version));
         }
         document.experiment.validate()?;
         Ok(document.experiment)
@@ -251,11 +242,6 @@ impl Experiment {
 
 impl Experiment {
     pub fn validate(&self) -> Result<(), ExperimentError> {
-        if self.protocol_version != PROTOCOL_VERSION {
-            return Err(ExperimentError::UnsupportedProtocolVersion(
-                self.protocol_version,
-            ));
-        }
         require_id("experiment", &self.id)?;
         let mut arms = BTreeSet::<String>::new();
         for arm in &self.arms {
@@ -564,7 +550,7 @@ mod tests {
 
     fn fixture() -> Experiment {
         Experiment {
-            id: "exp-1".into(), protocol_version: PROTOCOL_VERSION,
+            id: "exp-1".into(),
             question: "Does treatment reduce latency?".into(), hypothesis: None,
             arms: vec![
                 Arm { id: "control".into(), name: "Control".into(), role: ArmRole::Control, configuration: "baseline".into() },
@@ -605,13 +591,9 @@ mod tests {
     }
 
     #[test]
-    fn json_export_rejects_unsupported_protocol_version() {
-        let mut experiment = fixture();
-        experiment.protocol_version = PROTOCOL_VERSION + 1;
-        assert_eq!(
-            experiment.to_json(),
-            Err(ExperimentError::UnsupportedProtocolVersion(PROTOCOL_VERSION + 1))
-        );
+    fn json_export_records_component_semver() {
+        let json = fixture().to_json().unwrap();
+        assert!(json.contains(&format!("\"qexperiment_version\": \"{}\"", QEXPERIMENT_VERSION)));
     }
 
     #[test]
@@ -623,14 +605,14 @@ mod tests {
     }
 
     #[test]
-    fn json_import_rejects_unknown_schema_version() {
+    fn json_import_rejects_incompatible_component_semver() {
         let json = fixture().to_json().unwrap().replace(
-            "\"schema_version\": 1",
-            "\"schema_version\": 2",
+            &format!("\"qexperiment_version\": \"{}\"", QEXPERIMENT_VERSION),
+            "\"qexperiment_version\": \"0.3.0\"",
         );
         assert_eq!(
             Experiment::from_json(&json),
-            Err(ExperimentError::UnsupportedSchemaVersion(2))
+            Err(ExperimentError::UnsupportedComponentVersion("0.3.0".into()))
         );
     }
 
