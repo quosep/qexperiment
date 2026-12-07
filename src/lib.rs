@@ -1,0 +1,378 @@
+//! Reproducible experiment protocol primitives for Quosep.
+//!
+//! This crate owns experiment semantics and analysis over recorded observations.
+//! It does not execute workloads, persist records, or render reports.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+pub const PROTOCOL_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExperimentError {
+    EmptyId(&'static str),
+    DuplicateId { kind: &'static str, id: String },
+    MissingControlArm,
+    MissingTreatmentArm,
+    UnknownArm(String),
+    UnknownWorkload(String),
+    DuplicateTrialId(String),
+    DuplicateObservationId(String),
+    InvalidMetricName,
+    InvalidUnit,
+    NonFiniteValue,
+    InvalidConfidenceLevel,
+    InsufficientSamples { required: usize, actual: usize },
+    PairMismatch { control_trial: String, treatment_trial: String, field: &'static str },
+    NoMatchedPairs,
+}
+
+impl std::fmt::Display for ExperimentError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+impl std::error::Error for ExperimentError {}
+
+fn require_id(kind: &'static str, id: &str) -> Result<(), ExperimentError> {
+    if id.trim().is_empty() { Err(ExperimentError::EmptyId(kind)) } else { Ok(()) }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ArmRole { Control, Treatment, Reference, Candidate }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Arm {
+    pub id: String,
+    pub name: String,
+    pub role: ArmRole,
+    /// Opaque, caller-defined configuration fingerprint or canonical descriptor.
+    pub configuration: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Workload {
+    pub id: String,
+    pub fingerprint: String,
+    pub generator: Option<String>,
+    pub parameters: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Environment {
+    pub id: String,
+    pub host: Option<String>,
+    pub operating_system: Option<String>,
+    pub runtime: Option<String>,
+    pub compiler: Option<String>,
+    pub device: Option<String>,
+    pub dependency_revisions: BTreeMap<String, String>,
+    pub resource_limits: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TrialKind { Warmup, Measurement }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Trial {
+    pub id: String,
+    pub arm_id: String,
+    pub workload_id: String,
+    pub environment_id: String,
+    pub seed: Option<u64>,
+    pub run_order: u64,
+    pub replicate: u64,
+    pub kind: TrialKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CorrectnessStatus {
+    Passed,
+    Failed,
+    Unsupported,
+    Inconclusive,
+    NotEvaluated,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MetricValue {
+    pub name: String,
+    pub value: f64,
+    pub unit: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Observation {
+    pub id: String,
+    pub trial_id: String,
+    pub metrics: Vec<MetricValue>,
+    pub correctness: CorrectnessStatus,
+    pub execution_status: String,
+    pub artifact_refs: Vec<ArtifactRef>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtifactRef {
+    pub system: String,
+    pub id: String,
+    pub revision: Option<String>,
+    pub media_type: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ComparisonKind { Paired, Independent, MultiArm }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Comparison {
+    pub id: String,
+    pub kind: ComparisonKind,
+    pub arm_ids: Vec<String>,
+    pub metric_names: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnalysisPlan {
+    pub method: String,
+    pub confidence_level_basis_points: u16,
+    pub include_warmups: bool,
+    /// Explicit trial IDs excluded by the protocol; no automatic outlier removal.
+    pub excluded_trial_ids: BTreeSet<String>,
+}
+
+impl Default for AnalysisPlan {
+    fn default() -> Self {
+        Self {
+            method: "descriptive-v1".into(),
+            confidence_level_basis_points: 9500,
+            include_warmups: false,
+            excluded_trial_ids: BTreeSet::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Experiment {
+    pub id: String,
+    pub protocol_version: u32,
+    pub question: String,
+    pub hypothesis: Option<String>,
+    pub arms: Vec<Arm>,
+    pub workloads: Vec<Workload>,
+    pub environments: Vec<Environment>,
+    pub trials: Vec<Trial>,
+    pub observations: Vec<Observation>,
+    pub comparisons: Vec<Comparison>,
+    pub analysis_plan: AnalysisPlan,
+    pub provenance: BTreeMap<String, String>,
+}
+
+impl Experiment {
+    pub fn validate(&self) -> Result<(), ExperimentError> {
+        require_id("experiment", &self.id)?;
+        let mut arms = BTreeSet::new();
+        for arm in &self.arms {
+            require_id("arm", &arm.id)?;
+            if !arms.insert(&arm.id) {
+                return Err(ExperimentError::DuplicateId { kind: "arm", id: arm.id.clone() });
+            }
+        }
+        let mut workloads = BTreeSet::new();
+        for workload in &self.workloads {
+            require_id("workload", &workload.id)?;
+            if !workloads.insert(&workload.id) {
+                return Err(ExperimentError::DuplicateId { kind: "workload", id: workload.id.clone() });
+            }
+        }
+        let mut environments = BTreeSet::new();
+        for environment in &self.environments {
+            require_id("environment", &environment.id)?;
+            if !environments.insert(&environment.id) {
+                return Err(ExperimentError::DuplicateId { kind: "environment", id: environment.id.clone() });
+            }
+        }
+        let mut trial_ids = BTreeSet::new();
+        for trial in &self.trials {
+            require_id("trial", &trial.id)?;
+            if !trial_ids.insert(&trial.id) { return Err(ExperimentError::DuplicateTrialId(trial.id.clone())); }
+            if !arms.contains(&trial.arm_id) { return Err(ExperimentError::UnknownArm(trial.arm_id.clone())); }
+            if !workloads.contains(&trial.workload_id) { return Err(ExperimentError::UnknownWorkload(trial.workload_id.clone())); }
+            if !environments.contains(&trial.environment_id) {
+                return Err(ExperimentError::EmptyId("unknown environment"));
+            }
+        }
+        let mut observation_ids = BTreeSet::new();
+        for observation in &self.observations {
+            require_id("observation", &observation.id)?;
+            if !observation_ids.insert(&observation.id) {
+                return Err(ExperimentError::DuplicateObservationId(observation.id.clone()));
+            }
+            if !trial_ids.contains(&observation.trial_id) {
+                return Err(ExperimentError::DuplicateId { kind: "unknown trial for observation", id: observation.trial_id.clone() });
+            }
+            for metric in &observation.metrics {
+                if metric.name.trim().is_empty() { return Err(ExperimentError::InvalidMetricName); }
+                if metric.unit.trim().is_empty() { return Err(ExperimentError::InvalidUnit); }
+                if !metric.value.is_finite() { return Err(ExperimentError::NonFiniteValue); }
+            }
+        }
+        for comparison in &self.comparisons {
+            require_id("comparison", &comparison.id)?;
+            for arm_id in &comparison.arm_ids {
+                if !arms.contains(arm_id) { return Err(ExperimentError::UnknownArm(arm_id.clone())); }
+            }
+            if comparison.arm_ids.len() < 2 { return Err(ExperimentError::MissingTreatmentArm); }
+            match comparison.kind {
+                ComparisonKind::Paired => {
+                    if !comparison.arm_ids.iter().any(|id| self.arms.iter().any(|a| &a.id == id && a.role == ArmRole::Control)) {
+                        return Err(ExperimentError::MissingControlArm);
+                    }
+                    if !comparison.arm_ids.iter().any(|id| self.arms.iter().any(|a| &a.id == id && a.role != ArmRole::Control)) {
+                        return Err(ExperimentError::MissingTreatmentArm);
+                    }
+                    validate_pairs(self, comparison)?;
+                }
+                ComparisonKind::Independent | ComparisonKind::MultiArm => {}
+            }
+        }
+        if self.analysis_plan.confidence_level_basis_points == 0
+            || self.analysis_plan.confidence_level_basis_points >= 10000 {
+            return Err(ExperimentError::InvalidConfidenceLevel);
+        }
+        Ok(())
+    }
+
+    pub fn summarize(&self, metric_name: &str, arm_id: &str) -> Result<MetricSummary, ExperimentError> {
+        self.validate()?;
+        let mut values = Vec::new();
+        for observation in &self.observations {
+            let trial = self.trials.iter().find(|t| t.id == observation.trial_id).expect("validated trial");
+            if trial.arm_id != arm_id || self.analysis_plan.excluded_trial_ids.contains(&trial.id) { continue; }
+            if !self.analysis_plan.include_warmups && trial.kind == TrialKind::Warmup { continue; }
+            if observation.correctness != CorrectnessStatus::Passed { continue; }
+            for metric in &observation.metrics {
+                if metric.name == metric_name { values.push(metric.value); }
+            }
+        }
+        MetricSummary::from_values(values)
+    }
+}
+
+fn validate_pairs(experiment: &Experiment, comparison: &Comparison) -> Result<(), ExperimentError> {
+    let control_id = comparison.arm_ids.iter().find(|id| {
+        experiment.arms.iter().any(|a| &a.id == *id && a.role == ArmRole::Control)
+    }).ok_or(ExperimentError::MissingControlArm)?;
+    let treatment_ids: Vec<&String> = comparison.arm_ids.iter().filter(|id| *id != control_id).collect();
+    let control_trials: Vec<&Trial> = experiment.trials.iter().filter(|t| &t.arm_id == control_id && t.kind == TrialKind::Measurement).collect();
+    if control_trials.is_empty() { return Err(ExperimentError::NoMatchedPairs); }
+    for treatment_id in treatment_ids {
+        let treatment_trials: Vec<&Trial> = experiment.trials.iter().filter(|t| &t.arm_id == treatment_id && t.kind == TrialKind::Measurement).collect();
+        for control in &control_trials {
+            let Some(treatment) = treatment_trials.iter().find(|t| t.workload_id == control.workload_id && t.replicate == control.replicate) else {
+                return Err(ExperimentError::NoMatchedPairs);
+            };
+            for (field, equal) in [
+                ("seed", control.seed == treatment.seed),
+                ("environment", control.environment_id == treatment.environment_id),
+            ] {
+                if !equal {
+                    return Err(ExperimentError::PairMismatch {
+                        control_trial: control.id.clone(), treatment_trial: treatment.id.clone(), field,
+                    });
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MetricSummary {
+    pub count: usize,
+    pub mean: f64,
+    pub median: f64,
+    pub sample_variance: Option<f64>,
+    pub sample_standard_deviation: Option<f64>,
+    pub min: f64,
+    pub max: f64,
+}
+
+impl MetricSummary {
+    pub fn from_values(mut values: Vec<f64>) -> Result<Self, ExperimentError> {
+        if values.iter().any(|v| !v.is_finite()) { return Err(ExperimentError::NonFiniteValue); }
+        if values.is_empty() { return Err(ExperimentError::InsufficientSamples { required: 1, actual: 0 }); }
+        values.sort_by(f64::total_cmp);
+        let count = values.len();
+        let mean = values.iter().sum::<f64>() / count as f64;
+        let median = if count % 2 == 0 {
+            (values[count / 2 - 1] + values[count / 2]) / 2.0
+        } else { values[count / 2] };
+        let sample_variance = if count > 1 {
+            Some(values.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / (count - 1) as f64)
+        } else { None };
+        Ok(Self {
+            count, mean, median, sample_variance,
+            sample_standard_deviation: sample_variance.map(f64::sqrt),
+            min: values[0], max: values[count - 1],
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture() -> Experiment {
+        Experiment {
+            id: "exp-1".into(), protocol_version: PROTOCOL_VERSION,
+            question: "Does treatment reduce latency?".into(), hypothesis: None,
+            arms: vec![
+                Arm { id: "control".into(), name: "Control".into(), role: ArmRole::Control, configuration: "baseline".into() },
+                Arm { id: "candidate".into(), name: "Candidate".into(), role: ArmRole::Treatment, configuration: "optimized".into() },
+            ],
+            workloads: vec![Workload { id: "w1".into(), fingerprint: "sha256:abc".into(), generator: None, parameters: BTreeMap::new() }],
+            environments: vec![Environment { id: "env1".into(), host: None, operating_system: None, runtime: None, compiler: None, device: None, dependency_revisions: BTreeMap::new(), resource_limits: BTreeMap::new() }],
+            trials: vec![
+                Trial { id: "c1".into(), arm_id: "control".into(), workload_id: "w1".into(), environment_id: "env1".into(), seed: Some(7), run_order: 1, replicate: 1, kind: TrialKind::Measurement },
+                Trial { id: "t1".into(), arm_id: "candidate".into(), workload_id: "w1".into(), environment_id: "env1".into(), seed: Some(7), run_order: 2, replicate: 1, kind: TrialKind::Measurement },
+            ],
+            observations: vec![
+                Observation { id: "o1".into(), trial_id: "c1".into(), metrics: vec![MetricValue { name: "latency".into(), value: 10.0, unit: "ms".into() }], correctness: CorrectnessStatus::Passed, execution_status: "completed".into(), artifact_refs: vec![] },
+                Observation { id: "o2".into(), trial_id: "t1".into(), metrics: vec![MetricValue { name: "latency".into(), value: 8.0, unit: "ms".into() }], correctness: CorrectnessStatus::Passed, execution_status: "completed".into(), artifact_refs: vec![] },
+            ],
+            comparisons: vec![Comparison { id: "cmp1".into(), kind: ComparisonKind::Paired, arm_ids: vec!["control".into(), "candidate".into()], metric_names: vec!["latency".into()] }],
+            analysis_plan: AnalysisPlan::default(), provenance: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn validates_a_paired_experiment() { assert_eq!(fixture().validate(), Ok(())); }
+
+    #[test]
+    fn rejects_mismatched_pair_seed() {
+        let mut experiment = fixture();
+        experiment.trials[1].seed = Some(8);
+        assert!(matches!(experiment.validate(), Err(ExperimentError::PairMismatch { field: "seed", .. })));
+    }
+
+    #[test]
+    fn rejects_non_finite_observations() {
+        let mut experiment = fixture();
+        experiment.observations[0].metrics[0].value = f64::NAN;
+        assert_eq!(experiment.validate(), Err(ExperimentError::NonFiniteValue));
+    }
+
+    #[test]
+    fn summarizes_without_dropping_extreme_values() {
+        let summary = MetricSummary::from_values(vec![1.0, 2.0, 100.0]).unwrap();
+        assert_eq!(summary.count, 3);
+        assert_eq!(summary.median, 2.0);
+        assert_eq!(summary.max, 100.0);
+    }
+
+    #[test]
+    fn excludes_non_passing_correctness_from_performance_summary() {
+        let mut experiment = fixture();
+        experiment.observations[1].correctness = CorrectnessStatus::Inconclusive;
+        let summary = experiment.summarize("latency", "candidate").unwrap();
+        assert_eq!(summary.count, 0);
+    }
+}
