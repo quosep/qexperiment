@@ -4,6 +4,7 @@
 //! It does not execute workloads, persist records, or render reports.
 
 use std::collections::{BTreeMap, BTreeSet};
+use serde::{Deserialize, Serialize};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 
@@ -28,6 +29,10 @@ pub enum ExperimentError {
     InsufficientSamples { required: usize, actual: usize },
     PairMismatch { control_trial: String, treatment_trial: String, field: &'static str },
     NoMatchedPairs,
+    Serialization(String),
+    InvalidDocumentFormat,
+    UnsupportedSchemaVersion(u32),
+    UnsupportedProtocolVersion(u32),
 }
 
 impl std::fmt::Display for ExperimentError {
@@ -41,10 +46,10 @@ fn require_id(kind: &'static str, id: &str) -> Result<(), ExperimentError> {
     if id.trim().is_empty() { Err(ExperimentError::EmptyId(kind)) } else { Ok(()) }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ArmRole { Control, Treatment, Reference, Candidate }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Arm {
     pub id: String,
     pub name: String,
@@ -53,7 +58,7 @@ pub struct Arm {
     pub configuration: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Workload {
     pub id: String,
     pub fingerprint: String,
@@ -61,7 +66,7 @@ pub struct Workload {
     pub parameters: BTreeMap<String, String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Environment {
     pub id: String,
     pub host: Option<String>,
@@ -73,10 +78,10 @@ pub struct Environment {
     pub resource_limits: BTreeMap<String, String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TrialKind { Warmup, Measurement }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Trial {
     pub id: String,
     pub arm_id: String,
@@ -88,7 +93,7 @@ pub struct Trial {
     pub kind: TrialKind,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CorrectnessStatus {
     Passed,
     Failed,
@@ -97,14 +102,14 @@ pub enum CorrectnessStatus {
     NotEvaluated,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MetricValue {
     pub name: String,
     pub value: f64,
     pub unit: String,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Observation {
     pub id: String,
     pub trial_id: String,
@@ -114,7 +119,7 @@ pub struct Observation {
     pub artifact_refs: Vec<ArtifactRef>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArtifactRef {
     pub system: String,
     pub id: String,
@@ -122,10 +127,10 @@ pub struct ArtifactRef {
     pub media_type: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ComparisonKind { Paired, Independent, MultiArm }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Comparison {
     pub id: String,
     pub kind: ComparisonKind,
@@ -133,7 +138,7 @@ pub struct Comparison {
     pub metric_names: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AnalysisPlan {
     pub method: String,
     pub confidence_level_basis_points: u16,
@@ -153,7 +158,7 @@ impl Default for AnalysisPlan {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Experiment {
     pub id: String,
     pub protocol_version: u32,
@@ -167,6 +172,51 @@ pub struct Experiment {
     pub comparisons: Vec<Comparison>,
     pub analysis_plan: AnalysisPlan,
     pub provenance: BTreeMap<String, String>,
+}
+
+const DOCUMENT_FORMAT: &str = "quosep.qexperiment";
+const DOCUMENT_SCHEMA_VERSION: u32 = 1;
+
+/// Versioned JSON envelope for an experiment record.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExperimentDocument {
+    pub format: String,
+    pub schema_version: u32,
+    pub experiment: Experiment,
+}
+
+impl Experiment {
+    /// Serializes a validated experiment using the current versioned JSON format.
+    pub fn to_json(&self) -> Result<String, ExperimentError> {
+        self.validate()?;
+        let document = ExperimentDocument {
+            format: DOCUMENT_FORMAT.into(),
+            schema_version: DOCUMENT_SCHEMA_VERSION,
+            experiment: self.clone(),
+        };
+        serde_json::to_string_pretty(&document)
+            .map_err(|error| ExperimentError::Serialization(error.to_string()))
+    }
+
+    /// Parses a versioned JSON document and validates the contained experiment.
+    pub fn from_json(input: &str) -> Result<Self, ExperimentError> {
+        let document: ExperimentDocument = serde_json::from_str(input)
+            .map_err(|error| ExperimentError::Serialization(error.to_string()))?;
+        if document.format != DOCUMENT_FORMAT {
+            return Err(ExperimentError::InvalidDocumentFormat);
+        }
+        if document.schema_version != DOCUMENT_SCHEMA_VERSION {
+            return Err(ExperimentError::UnsupportedSchemaVersion(document.schema_version));
+        }
+        if document.experiment.protocol_version != PROTOCOL_VERSION {
+            return Err(ExperimentError::UnsupportedProtocolVersion(
+                document.experiment.protocol_version,
+            ));
+        }
+        document.experiment.validate()?;
+        Ok(document.experiment)
+    }
 }
 
 impl Experiment {
@@ -404,7 +454,7 @@ fn validate_pairs(experiment: &Experiment, comparison: &Comparison) -> Result<()
 }
 
 /// Confidence interval for a scalar estimate.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ConfidenceInterval {
     pub confidence_level_basis_points: u16,
     pub lower: f64,
@@ -427,7 +477,7 @@ fn student_t_critical_95(degrees_of_freedom: usize) -> f64 {
 }
 
 /// Summary of paired control-minus-treatment effects.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PairedSummary {
     pub metric_name: String,
     pub unit: String,
@@ -441,7 +491,7 @@ pub struct PairedSummary {
     pub cohens_dz: Option<f64>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MetricSummary {
     pub count: usize,
     pub mean: f64,
@@ -501,6 +551,38 @@ mod tests {
     }
 
     #[test]
+    fn json_round_trip_preserves_experiment() {
+        let experiment = fixture();
+        let json = experiment.to_json().unwrap();
+        let restored = Experiment::from_json(&json).unwrap();
+        assert_eq!(restored, experiment);
+    }
+
+    #[test]
+    fn json_import_rejects_unknown_schema_version() {
+        let json = fixture().to_json().unwrap().replace(
+            "\"schema_version\": 1",
+            "\"schema_version\": 2",
+        );
+        assert_eq!(
+            Experiment::from_json(&json),
+            Err(ExperimentError::UnsupportedSchemaVersion(2))
+        );
+    }
+
+    #[test]
+    fn json_import_rejects_invalid_experiment_data() {
+        let json = fixture().to_json().unwrap().replace(
+            "\"id\": \"exp-1\"",
+            "\"id\": \"\"",
+        );
+        assert!(matches!(
+            Experiment::from_json(&json),
+            Err(ExperimentError::EmptyId("experiment"))
+        ));
+    }
+
+    #[test]
     fn validates_a_paired_experiment() { assert_eq!(fixture().validate(), Ok(())); }
 
     #[test]
@@ -546,7 +628,9 @@ mod tests {
     fn excludes_non_passing_correctness_from_performance_summary() {
         let mut experiment = fixture();
         experiment.observations[1].correctness = CorrectnessStatus::Inconclusive;
-        let summary = experiment.summarize("latency", "candidate").unwrap();
-        assert_eq!(summary.count, 0);
+        assert!(matches!(
+            experiment.summarize("latency", "candidate"),
+            Err(ExperimentError::InsufficientSamples { required: 1, actual: 0 })
+        ));
     }
 }
