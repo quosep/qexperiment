@@ -221,6 +221,11 @@ impl Experiment {
 
 impl Experiment {
     pub fn validate(&self) -> Result<(), ExperimentError> {
+        if self.protocol_version != PROTOCOL_VERSION {
+            return Err(ExperimentError::UnsupportedProtocolVersion(
+                self.protocol_version,
+            ));
+        }
         require_id("experiment", &self.id)?;
         let mut arms = BTreeSet::<String>::new();
         for arm in &self.arms {
@@ -548,6 +553,16 @@ mod tests {
             comparisons: vec![Comparison { id: "cmp1".into(), kind: ComparisonKind::Paired, arm_ids: vec!["control".into(), "candidate".into()], metric_names: vec!["latency".into()] }],
             analysis_plan: AnalysisPlan::default(), provenance: BTreeMap::new(),
         }
+    }
+
+    #[test]
+    fn json_export_rejects_unsupported_protocol_version() {
+        let mut experiment = fixture();
+        experiment.protocol_version = PROTOCOL_VERSION + 1;
+        assert_eq!(
+            experiment.to_json(),
+            Err(ExperimentError::UnsupportedProtocolVersion(PROTOCOL_VERSION + 1))
+        );
     }
 
     #[test]
