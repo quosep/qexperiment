@@ -459,7 +459,7 @@ impl MetricSummary {
         values.sort_by(f64::total_cmp);
         let count = values.len();
         let mean = values.iter().sum::<f64>() / count as f64;
-        let median = if count % 2 == 0 {
+        let median = if count.is_multiple_of(2) {
             (values[count / 2 - 1] + values[count / 2]) / 2.0
         } else { values[count / 2] };
         let sample_variance = if count > 1 {
