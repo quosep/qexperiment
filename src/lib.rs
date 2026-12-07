@@ -25,7 +25,6 @@ pub enum ExperimentError {
     MetricUnitMismatch { metric: String, control_unit: String, treatment_unit: String },
     MissingPairedMetric { trial_id: String, metric: String },
     InvalidConfidenceLevel,
-    UndefinedEffectSize,
     InsufficientSamples { required: usize, actual: usize },
     PairMismatch { control_trial: String, treatment_trial: String, field: &'static str },
     NoMatchedPairs,
