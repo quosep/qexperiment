@@ -7,6 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 pub const PROTOCOL_VERSION: u32 = 1;
+/// Stable QDB result name for a versioned QExperiment document.
+pub const QDB_RESULT_NAME: &str = "quosep.qexperiment.document";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExperimentError {
@@ -203,6 +205,34 @@ impl Experiment {
     pub fn from_json(input: &str) -> Result<Self, ExperimentError> {
         let document: ExperimentDocument = serde_json::from_str(input)
             .map_err(|error| ExperimentError::Serialization(error.to_string()))?;
+        Self::from_document(document)
+    }
+
+    /// Converts this experiment into a JSON value suitable for a QDB result payload.
+    ///
+    /// Store the returned value with Database::store_result using QDB_RESULT_NAME.
+    /// This keeps QExperiment independent of QDB's database driver and runtime.
+    pub fn to_qdb_payload(&self) -> Result<serde_json::Value, ExperimentError> {
+        self.validate()?;
+        let document = ExperimentDocument {
+            format: DOCUMENT_FORMAT.into(),
+            schema_version: DOCUMENT_SCHEMA_VERSION,
+            experiment: self.clone(),
+        };
+        serde_json::to_value(document)
+            .map_err(|error| ExperimentError::Serialization(error.to_string()))
+    }
+
+    /// Restores an experiment from the JSON payload returned by QDB.
+    pub fn from_qdb_payload(
+        payload: &serde_json::Value,
+    ) -> Result<Self, ExperimentError> {
+        let document: ExperimentDocument = serde_json::from_value(payload.clone())
+            .map_err(|error| ExperimentError::Serialization(error.to_string()))?;
+        Self::from_document(document)
+    }
+
+    fn from_document(document: ExperimentDocument) -> Result<Self, ExperimentError> {
         if document.format != DOCUMENT_FORMAT {
             return Err(ExperimentError::InvalidDocumentFormat);
         }
@@ -553,6 +583,25 @@ mod tests {
             comparisons: vec![Comparison { id: "cmp1".into(), kind: ComparisonKind::Paired, arm_ids: vec!["control".into(), "candidate".into()], metric_names: vec!["latency".into()] }],
             analysis_plan: AnalysisPlan::default(), provenance: BTreeMap::new(),
         }
+    }
+
+    #[test]
+    fn qdb_payload_round_trip_preserves_experiment() {
+        let experiment = fixture();
+        let payload = experiment.to_qdb_payload().unwrap();
+        let restored = Experiment::from_qdb_payload(&payload).unwrap();
+        assert_eq!(restored, experiment);
+        assert_eq!(QDB_RESULT_NAME, "quosep.qexperiment.document");
+    }
+
+    #[test]
+    fn qdb_payload_import_rejects_wrong_format() {
+        let mut payload = fixture().to_qdb_payload().unwrap();
+        payload["format"] = serde_json::Value::String("other.format".into());
+        assert_eq!(
+            Experiment::from_qdb_payload(&payload),
+            Err(ExperimentError::InvalidDocumentFormat)
+        );
     }
 
     #[test]
