@@ -12,14 +12,14 @@ Correctness outcomes are explicit. Performance summaries include only observatio
 
 ## Quick start
 
-Add the published crate from crates.io:
+Once the crate is published, add it from crates.io:
 
 ```toml
 [dependencies]
 quosep-qexperiment = "0.2"
 ```
 
-For repository development, the Git dependency may still be used instead.
+Until then, use the repository's Git dependency for development.
 
 Construct an `Experiment` with its arms, workload and environment snapshots, trials, observations, and comparisons, then call:
 
