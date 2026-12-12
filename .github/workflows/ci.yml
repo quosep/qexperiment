@@ -25,3 +25,5 @@ jobs:
         run: cargo test --all-targets
       - name: Validate crate package contents
         run: cargo package --list --allow-dirty
+      - name: Assemble crate archive
+        run: cargo package --no-verify --allow-dirty
