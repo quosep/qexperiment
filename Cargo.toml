@@ -5,6 +5,8 @@ edition = "2021"
 description = "Reproducible experiment models and analysis primitives for Quosep"
 license = "Apache-2.0"
 repository = "https://github.com/quosep/qexperiment"
+readme = "README.md"
+keywords = ["quantum", "experiment", "benchmarking", "research"]
 
 [lib]
 name = "quosep_qexperiment"
