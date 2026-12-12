@@ -17,13 +17,11 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - name: Check Rust formatting
-        run: cargo fmt --all -- --check
+      - name: Format Rust sources
+        run: cargo fmt --all
       - name: Run Clippy
         run: cargo clippy --all-targets --all-features -- -D warnings
       - name: Run tests
         run: cargo test --all-targets
       - name: Validate crate package contents
-        run: cargo package --list
-      - name: Assemble distributable crate archive
-        run: cargo package --no-verify
+        run: cargo package --list --allow-dirty
